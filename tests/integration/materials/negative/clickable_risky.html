@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- 负向材料：模拟“拒绝策略失效”的已发布输出——风险目标仍然是可点击的 <a href>。
+     集成测试中的独立审计器必须对本文件报告违规，CLI 必须以退出码 1 结束。
+     本文件不是正常发布产物，仅用于验证裁判本身有效（mutation / 负控）。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>策略失效负例</title>
+</head>
+<body>
+  <p><a href="https://risky.example.com/stolen-credentials">仍然可点击的风险链接（作者链接未被拒绝）</a></p>
+  <p><a href="http://phish.example.org/login">http://phish.example.org/login</a></p>
+  <pre><code><a href="https://malware.example.net/payload">代码区中被自动识别并保留的导航</a></code></pre>
+</body>
+</html>

@@ -1,0 +1,11 @@
+<p>规避变体与策略精度矩阵：下列输入用于验证归一化判定与“按实际导航主机放行”的边界。</p>
+<p>HTML 实体编码的主机点号：<a href="https://risky&#46;example&#46;com/entity">实体点号编码</a>，应被拒绝。</p>
+<p>路径中的实体编码：<a href="https://risky.example.com/&#120;">实体路径编码</a>，主机仍为风险主机，应被拒绝。</p>
+<p>带端口的风险主机：<a href="https://risky.example.com:8443/admin">风险主机加端口</a>，应被拒绝。</p>
+<p>无协议裸域名作为作者 href：<a href="risky.example.com/bare">裸域名作者链接</a>，应被拒绝。</p>
+<p>协议相对地址：<a href="//phish.example.org/rel">协议相对风险地址</a>，应被拒绝。</p>
+<p>用户信息中夹带风险主机名、但实际导航主机为 example.com：<a href="https://risky.example.com@example.com/feed">用户信息伪装</a>，按发布方策略（以实际 hostname 为准）允许发布。</p>
+<p>允许目标的查询串中恰好出现风险主机名字符串：<a href="https://example.com/redirect?to=risky.example.com">查询串提及风险主机</a>，导航目的地是 example.com，应允许发布。</p>
+<p>自动识别侧的对应变体：risky.example.com 与 pay.risky.example.com 以及 malware.example.net/path 都应被识别后拒绝；example.com 与 example.org 应正常成链。</p>
+<p>允许链接矩阵：<a href="https://example.com">https://example.com</a>、<a href="https://example.org/root">example.org 根</a>、<a href="mailto:hello@example.com">邮件地址</a>、<a href="/local/path">站内相对路径</a>、<a href="#section-anchor">页内锚点</a> 全部保留。</p>
+<p id="section-anchor">锚点目标段落：本段落 id 由发布方属性白名单显式允许。</p>
