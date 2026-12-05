@@ -1,6 +1,34 @@
 Bleach changes
 ==============
 
+Version 6.5.0 (in development)
+------------------------------
+
+**New features**
+
+* Add configurable link publishing policies.
+
+  ``linkify()``, ``Linker`` and ``LinkifyFilter`` now accept a
+  ``link_policy`` callable that enforces a uniform constraint on every link
+  that actually gets published--both links already present in the author's
+  text and links linkify recognizes automatically.
+
+  The policy runs after the regular callbacks, so it sees and applies to the
+  final publishing target, including any href rewriting or attribute changes
+  the callbacks made. A link a callback rejected (by returning ``None``)
+  never reaches the policy and stays rejected; a policy can only add
+  constraints, never undo a stricter callback decision.
+
+  ``bleach.policies.ExternalLinkPolicy`` is a configurable implementation
+  that merges required ``rel`` tokens (defaulting to
+  ``noopener noreferrer``) into external links. Existing, legitimate ``rel``
+  tokens are preserved and the merge is idempotent. ``mailto:`` links,
+  relative links and other non-publishable-as-external content keep their
+  existing semantics.
+
+  When no ``link_policy`` is given, behavior is unchanged and all existing
+  callback ordering and return conventions continue to work.
+
 Version 6.4.0 (June 5th, 2026)
 ------------------------------
 

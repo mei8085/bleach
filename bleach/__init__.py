@@ -2,6 +2,7 @@ from bleach.linkifier import (
     DEFAULT_CALLBACKS,
     Linker,
 )
+from bleach.policies import ExternalLinkPolicy
 from bleach.sanitizer import (
     ALLOWED_ATTRIBUTES,
     ALLOWED_PROTOCOLS,
@@ -16,7 +17,7 @@ __releasedate__ = "20260605"
 __version__ = "6.4.0"
 
 
-__all__ = ["clean", "linkify"]
+__all__ = ["clean", "linkify", "ExternalLinkPolicy"]
 
 
 def clean(
@@ -82,7 +83,13 @@ def clean(
     return cleaner.clean(text)
 
 
-def linkify(text, callbacks=DEFAULT_CALLBACKS, skip_tags=None, parse_email=False):
+def linkify(
+    text,
+    callbacks=DEFAULT_CALLBACKS,
+    skip_tags=None,
+    parse_email=False,
+    link_policy=None,
+):
     """Convert URL-like strings in an HTML fragment to links
 
     This function converts strings that look like URLs, domain names and email
@@ -118,8 +125,21 @@ def linkify(text, callbacks=DEFAULT_CALLBACKS, skip_tags=None, parse_email=False
 
     :arg bool parse_email: whether or not to linkify email addresses
 
+    :arg link_policy: optional callable taking the link attrs dict (and the
+        ``new`` flag) that enforces a publishing policy on the final link.
+        It runs after ``callbacks`` and only sees links the callbacks did not
+        reject, so it cannot undo a stricter callback decision; ``None``
+        disables policy enforcement and keeps the historical behavior. See
+        :class:`bleach.policies.ExternalLinkPolicy` for a configurable
+        external-link policy.
+
     :returns: linkified text as unicode
 
     """
-    linker = Linker(callbacks=callbacks, skip_tags=skip_tags, parse_email=parse_email)
+    linker = Linker(
+        callbacks=callbacks,
+        skip_tags=skip_tags,
+        parse_email=parse_email,
+        link_policy=link_policy,
+    )
     return linker.linkify(text)

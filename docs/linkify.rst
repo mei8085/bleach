@@ -283,9 +283,108 @@ For example, this removes any ``mailto:`` links:
    'mail janet!'
 
 
+Link publishing policies (``link_policy``)
+==========================================
+
+Callbacks give each caller full freedom to rewrite a link's target, adjust its
+attributes or reject it altogether. A *link policy* layers one uniform,
+security-oriented constraint on top of that: it runs **after** every callback
+and enforces the same rule on all links that actually get published, whether
+they were already in the author's text or were recognized automatically.
+
+Because the policy runs last:
+
+* it sees the final publishing target (``href``), including any rewriting or
+  attribute changes the callbacks performed;
+* a link a callback rejected by returning ``None`` never reaches the policy
+  and stays rejected--the policy can only add constraints, it cannot undo a
+  stricter callback decision;
+* ``mailto:`` links, relative links and content that is not published as a
+  link keep their existing semantics.
+
+A policy is a callable with the same ``(attrs, new)`` signature as a callback
+that returns the adjusted attrs dict. Pass it through the ``link_policy``
+argument of :py:func:`bleach.linkify`, :py:class:`bleach.linkifier.Linker` or
+:py:class:`bleach.linkifier.LinkifyFilter`. When no policy is given (the
+default), behavior is unchanged.
+
+Bleach ships :py:class:`bleach.policies.ExternalLinkPolicy`, which merges a
+configurable set of ``rel`` tokens into every external link. It defaults to
+the conservative ``noopener noreferrer`` pair:
+
+.. doctest::
+
+   >>> from bleach import linkify
+   >>> from bleach.policies import ExternalLinkPolicy
+
+   >>> policy = ExternalLinkPolicy()
+   >>> linkify('see http://example.com', link_policy=policy)
+   'see <a href="http://example.com" rel="nofollow noopener noreferrer">http://example.com</a>'
+
+The same constraint applies to links that were already in the text:
+
+.. doctest::
+
+   >>> linkify('<a href="http://example.com">example</a>', link_policy=policy)
+   '<a href="http://example.com" rel="nofollow noopener noreferrer">example</a>'
+
+Legitimate ``rel`` tokens that were already present are preserved rather than
+replaced, and running the output through linkify again produces the same
+result (the merge is idempotent):
+
+.. doctest::
+
+   >>> html = '<a href="http://example.com" rel="license">example</a>'
+   >>> once = linkify(html, link_policy=policy)
+   >>> once
+   '<a href="http://example.com" rel="license nofollow noopener noreferrer">example</a>'
+   >>> linkify(once, link_policy=policy) == once
+   True
+
+The required tokens, the URL schemes the policy applies to and the hosts that
+count as internal are all configurable. Internal hosts and their sub-domains
+are exempt, which lets you tighten external links without touching first-party
+ones:
+
+.. doctest::
+
+   >>> internal_policy = ExternalLinkPolicy(internal_hosts=['example.com'])
+   >>> linkify('http://example.com http://other.org', link_policy=internal_policy)
+   '<a href="http://example.com" rel="nofollow">http://example.com</a> <a href="http://other.org" rel="nofollow noopener noreferrer">http://other.org</a>'
+
+   >>> custom_policy = ExternalLinkPolicy(rel=['nofollow', 'ugc'])
+   >>> linkify('http://example.com', link_policy=custom_policy)
+   '<a href="http://example.com" rel="nofollow ugc">http://example.com</a>'
+
+Since the policy sees the final target, it also applies when a callback
+rewrites the ``href``--for example to route links through an outgoing bouncer:
+
+.. doctest::
+
+   >>> from urllib.parse import quote_plus
+   >>> def bouncer(attrs, new=False):
+   ...     attrs[(None, 'href')] = 'http://bn.ce/?u=' + quote_plus(attrs[(None, 'href')])
+   ...     return attrs
+   ...
+   >>> linkify('http://example.com', callbacks=[bouncer], link_policy=policy)
+   '<a href="http://bn.ce/?u=http%3A%2F%2Fexample.com" rel="noopener noreferrer">http://example.com</a>'
+
+And a callback that rejects a link still wins--the policy never brings a
+rejected link back:
+
+.. doctest::
+
+   >>> linkify('http://example.com', callbacks=[lambda attrs, new: None], link_policy=policy)
+   'http://example.com'
+
+.. autoclass:: bleach.policies.ExternalLinkPolicy
+   :members:
+
+.. autofunction:: bleach.policies.merge_rel_tokens
+
+
 Skipping links in specified tag blocks (``skip_tags``)
 ======================================================
-
 ``<pre>`` tags are often special, literal sections. If you don't want to create
 any new links within a ``<pre>`` section, pass ``skip_tags=['pre']``.
 

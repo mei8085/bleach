@@ -110,6 +110,7 @@ class Linker:
         url_re=URL_RE,
         email_re=EMAIL_RE,
         recognized_tags=html5lib_shim.HTML_TAGS,
+        link_policy=None,
     ):
         """Creates a Linker instance
 
@@ -130,6 +131,13 @@ class Linker:
         :arg set recognized_tags: the set of tags that linkify knows about;
             everything else gets escaped
 
+        :arg link_policy: optional callable taking the link attrs dict (and the
+            ``new`` flag) that enforces a publishing policy on the final
+            link. It runs after ``callbacks`` and only sees links the
+            callbacks did not reject, so it cannot undo a stricter callback
+            decision; ``None`` disables policy enforcement and keeps the
+            historical behavior. See :mod:`bleach.policies`.
+
         :returns: linkified text as unicode
 
         """
@@ -138,6 +146,7 @@ class Linker:
         self.parse_email = parse_email
         self.url_re = url_re
         self.email_re = email_re
+        self.link_policy = link_policy
 
         # Create a parser/tokenizer that allows all HTML tags and escapes
         # anything not in that list.
@@ -184,6 +193,7 @@ class Linker:
             parse_email=self.parse_email,
             url_re=self.url_re,
             email_re=self.email_re,
+            link_policy=self.link_policy,
         )
         return self.serializer.render(filtered)
 
@@ -210,6 +220,7 @@ class LinkifyFilter(html5lib_shim.Filter):
         parse_email=False,
         url_re=URL_RE,
         email_re=EMAIL_RE,
+        link_policy=None,
     ):
         """Creates a LinkifyFilter instance
 
@@ -228,6 +239,13 @@ class LinkifyFilter(html5lib_shim.Filter):
 
         :arg email_re: email matching regex
 
+        :arg link_policy: optional callable taking the link attrs dict (and the
+            ``new`` flag) that enforces a publishing policy on the final
+            link. It runs after ``callbacks`` and only sees links the
+            callbacks did not reject, so it cannot undo a stricter callback
+            decision; ``None`` disables policy enforcement. See
+            :mod:`bleach.policies`.
+
         """
         super().__init__(source)
 
@@ -237,6 +255,7 @@ class LinkifyFilter(html5lib_shim.Filter):
 
         self.url_re = url_re
         self.email_re = email_re
+        self.link_policy = link_policy
 
     def apply_callbacks(self, attrs, is_new):
         """Given an attrs dict and an is_new bool, runs through callbacks
@@ -244,6 +263,11 @@ class LinkifyFilter(html5lib_shim.Filter):
         Callbacks can return an adjusted attrs dict or ``None``. In the case of
         ``None``, we stop going through callbacks and return that and the link
         gets dropped.
+
+        When a link policy is configured, it runs last against the final
+        publishing target produced by the callbacks. A link the callbacks
+        rejected never reaches the policy, so the policy cannot undo that
+        rejection.
 
         :arg dict attrs: map of ``(namespace, name)`` -> ``value``
 
@@ -256,6 +280,10 @@ class LinkifyFilter(html5lib_shim.Filter):
             attrs = cb(attrs, is_new)
             if attrs is None:
                 return None
+
+        if self.link_policy is not None:
+            attrs = self.link_policy(attrs, is_new)
+
         return attrs
 
     def extract_character_data(self, token_list):
