@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from itertools import chain
 import re
 import warnings
@@ -178,6 +179,26 @@ class Cleaner:
         :raises TypeError: if ``text`` is not a text type
 
         """
+        return self._clean(text).cleaned
+
+    def clean_with_report(self, text):
+        """Cleans text and returns a :py:class:`CleanReport`
+
+        ``report.cleaned`` is exactly what :py:meth:`clean` returns. The
+        report additionally explains, attribute by attribute, which rule
+        caused an attribute to be kept or dropped.
+
+        :arg str text: text to be cleaned
+
+        :returns: a :py:class:`CleanReport`
+
+        :raises TypeError: if ``text`` is not a text type
+
+        """
+        return self._clean(text)
+
+    def _clean(self, text):
+        """Run the sanitizer once and return a :py:class:`CleanReport`"""
         if not isinstance(text, str):
             message = (
                 f"argument cannot be of {text.__class__.__name__!r} type, "
@@ -186,10 +207,10 @@ class Cleaner:
             raise TypeError(message)
 
         if not text:
-            return ""
+            return CleanReport(cleaned="", attribute_decisions=())
 
         dom = self.parser.parseFragment(text)
-        filtered = BleachSanitizerFilter(
+        sanitizer = BleachSanitizerFilter(
             source=self.walker(dom),
             allowed_tags=self.tags,
             attributes=self.attributes,
@@ -198,12 +219,223 @@ class Cleaner:
             css_sanitizer=self.css_sanitizer,
             allowed_protocols=self.protocols,
         )
+        filtered = sanitizer
 
         # Apply any filters after the BleachSanitizerFilter
         for filter_class in self.filters:
             filtered = filter_class(source=filtered)
 
-        return self.serializer.render(filtered)
+        cleaned = self.serializer.render(filtered)
+        return CleanReport(
+            cleaned=cleaned,
+            attribute_decisions=tuple(sanitizer.attribute_decisions),
+        )
+
+
+@dataclass(frozen=True)
+class AttributeDecision:
+    """The outcome of applying the attribute allow-rules to one attribute
+
+    ``rule`` identifies which rule actually decided the outcome and ``reason``
+    is a human-readable explanation. ``allowed`` is ``False`` when the
+    attribute was dropped.
+
+    Decisions are recorded for attributes on allowed tags. They are exposed
+    through :py:meth:`bleach.sanitizer.Cleaner.clean_with_report`; they are
+    never injected into the cleaned HTML itself.
+    """
+
+    tag: str
+    attribute: str
+    allowed: bool
+    rule: str
+    reason: str
+
+    def __bool__(self):
+        return self.allowed
+
+
+@dataclass(frozen=True)
+class CleanReport:
+    """The result of :py:meth:`bleach.sanitizer.Cleaner.clean_with_report`
+
+    ``cleaned`` is exactly what ``Cleaner.clean`` would return for the same
+    input. ``attribute_decisions`` records, in document order, why each
+    attribute on an allowed tag was kept or dropped.
+    """
+
+    cleaned: str
+    attribute_decisions: tuple
+
+    def decision_for(self, tag, attribute):
+        """Return the decision for ``attribute`` on ``tag`` or ``None``
+
+        If the attribute appears more than once, the last decision wins just
+        like it does in the cleaned output.
+        """
+        found = None
+        for decision in self.attribute_decisions:
+            if decision.tag == tag and decision.attribute == attribute:
+                found = decision
+        return found
+
+
+class AttributePolicy:
+    """Applies the ``attributes`` allow-rules and explains which rule decided
+
+    The rule precedence matches Bleach's historical behavior exactly:
+
+    1. A callable passed as the whole ``attributes`` value runs for every
+       tag/attribute pair and is terminal.
+    2. A list passed as the whole ``attributes`` value is terminal.
+    3. In a dict, a callable stored under a specific tag runs first and is
+       terminal--its result is never overridden by the ``"*"`` rule.
+    4. A list stored under a specific tag allows listed attributes. If the
+       attribute isn't listed, evaluation falls through to the ``"*"`` rule.
+    5. The ``"*"`` callable or list decides attributes not settled above.
+    6. If no rule matched, the attribute is dropped.
+    """
+
+    def __init__(self, attributes):
+        self.attributes = attributes
+
+    def decide(self, tag, attr, value):
+        """Return an :py:class:`AttributeDecision` for ``attr`` on ``tag``"""
+        attributes = self.attributes
+
+        if callable(attributes):
+            allowed = bool(attributes(tag, attr, value))
+            return AttributeDecision(
+                tag=tag,
+                attribute=attr,
+                allowed=allowed,
+                rule="callable",
+                reason=(
+                    f"attributes callable returned {allowed} for {attr!r} on <{tag}>"
+                ),
+            )
+
+        if isinstance(attributes, list):
+            allowed = attr in attributes
+            return AttributeDecision(
+                tag=tag,
+                attribute=attr,
+                allowed=allowed,
+                rule="list",
+                reason=(
+                    f"attributes list {'allows' if allowed else 'does not allow'} "
+                    f"{attr!r}"
+                ),
+            )
+
+        if not isinstance(attributes, dict):
+            raise ValueError("attributes needs to be a callable, a list or a dict")
+
+        if tag in attributes:
+            attr_val = attributes[tag]
+
+            if callable(attr_val):
+                allowed = bool(attr_val(tag, attr, value))
+                return AttributeDecision(
+                    tag=tag,
+                    attribute=attr,
+                    allowed=allowed,
+                    rule="tag-callable",
+                    reason=(
+                        f"element callable for <{tag}> returned {allowed} for {attr!r}"
+                    ),
+                )
+
+            if attr in attr_val:
+                return AttributeDecision(
+                    tag=tag,
+                    attribute=attr,
+                    allowed=True,
+                    rule="tag-list",
+                    reason=f"element rule for <{tag}> allows {attr!r}",
+                )
+
+            # The element has a list rule, but it doesn't list this attribute.
+            # Fall through to the wildcard rule, like Bleach always has.
+            if "*" not in attributes:
+                return AttributeDecision(
+                    tag=tag,
+                    attribute=attr,
+                    allowed=False,
+                    rule="tag-list",
+                    reason=(
+                        f"element rule for <{tag}> does not allow {attr!r} "
+                        "and no wildcard rule matched"
+                    ),
+                )
+
+            wildcard_note = f" (not listed by element rule for <{tag}>)"
+            attr_val = attributes["*"]
+
+            if callable(attr_val):
+                allowed = bool(attr_val(tag, attr, value))
+                return AttributeDecision(
+                    tag=tag,
+                    attribute=attr,
+                    allowed=allowed,
+                    rule="wildcard-callable",
+                    reason=(
+                        f"wildcard callable returned {allowed} for "
+                        f"{attr!r} on <{tag}>{wildcard_note}"
+                    ),
+                )
+
+            allowed = attr in attr_val
+            return AttributeDecision(
+                tag=tag,
+                attribute=attr,
+                allowed=allowed,
+                rule="wildcard-list",
+                reason=(
+                    f"wildcard rule {'allows' if allowed else 'does not allow'} "
+                    f"{attr!r}{wildcard_note}"
+                ),
+            )
+
+        if "*" in attributes:
+            attr_val = attributes["*"]
+
+            if callable(attr_val):
+                allowed = bool(attr_val(tag, attr, value))
+                return AttributeDecision(
+                    tag=tag,
+                    attribute=attr,
+                    allowed=allowed,
+                    rule="wildcard-callable",
+                    reason=(
+                        f"wildcard callable returned {allowed} for {attr!r} on <{tag}>"
+                    ),
+                )
+
+            allowed = attr in attr_val
+            return AttributeDecision(
+                tag=tag,
+                attribute=attr,
+                allowed=allowed,
+                rule="wildcard-list",
+                reason=f"wildcard rule {'allows' if allowed else 'does not allow'} {attr!r}",
+            )
+
+        return AttributeDecision(
+            tag=tag,
+            attribute=attr,
+            allowed=False,
+            rule="default",
+            reason=f"no attribute rule allows {attr!r} on <{tag}>",
+        )
+
+
+def attribute_policy_factory(attributes):
+    """Returns an :py:class:`AttributePolicy` for the given attributes value"""
+    # Validate eagerly so the failure mode matches attribute_filter_factory.
+    if not (callable(attributes) or isinstance(attributes, (dict, list))):
+        raise ValueError("attributes needs to be a callable, a list or a dict")
+    return AttributePolicy(attributes)
 
 
 def attribute_filter_factory(attributes):
@@ -215,38 +447,12 @@ def attribute_filter_factory(attributes):
 
     """
     if callable(attributes):
+        # Preserve the callable as-is so identity and any extra calling
+        # conventions keep working.
         return attributes
 
-    if isinstance(attributes, dict):
-
-        def _attr_filter(tag, attr, value):
-            if tag in attributes:
-                attr_val = attributes[tag]
-                if callable(attr_val):
-                    return attr_val(tag, attr, value)
-
-                if attr in attr_val:
-                    return True
-
-            if "*" in attributes:
-                attr_val = attributes["*"]
-                if callable(attr_val):
-                    return attr_val(tag, attr, value)
-
-                return attr in attr_val
-
-            return False
-
-        return _attr_filter
-
-    if isinstance(attributes, list):
-
-        def _attr_filter(tag, attr, value):
-            return attr in attributes
-
-        return _attr_filter
-
-    raise ValueError("attributes needs to be a callable, a list or a dict")
+    policy = attribute_policy_factory(attributes)
+    return lambda tag, attr, value: policy.decide(tag, attr, value).allowed
 
 
 class BleachSanitizerFilter(html5lib_shim.SanitizerFilter):
@@ -310,6 +516,8 @@ class BleachSanitizerFilter(html5lib_shim.SanitizerFilter):
         self.allowed_protocols = frozenset(allowed_protocols)
 
         self.attr_filter = attribute_filter_factory(attributes)
+        self.attribute_policy = attribute_policy_factory(attributes)
+        self.attribute_decisions = []
         self.strip_disallowed_tags = strip_disallowed_tags
         self.strip_html_comments = strip_html_comments
 
@@ -317,6 +525,97 @@ class BleachSanitizerFilter(html5lib_shim.SanitizerFilter):
         self.svg_attr_val_allows_ref = svg_attr_val_allows_ref
         self.css_sanitizer = css_sanitizer
         self.svg_allow_local_href = svg_allow_local_href
+
+    def record_decision(self, tag, attribute, allowed, rule, reason):
+        """Record the final decision for one attribute"""
+        self.attribute_decisions.append(
+            AttributeDecision(
+                tag=tag,
+                attribute=attribute,
+                allowed=allowed,
+                rule=rule,
+                reason=reason,
+            )
+        )
+
+    def resolve_attribute(self, tag, name, val, namespaced_name):
+        """Decide whether to keep one attribute and record why
+
+        The allow-rules run first; if they keep the attribute, URI, SVG and CSS
+        checks can still drop or rewrite it. Exactly one decision is recorded
+        per attribute and it reflects the check that decided the final outcome.
+
+        :returns: the value to store or ``None`` if the attribute is dropped
+        """
+        decision = self.attribute_policy.decide(tag, name, val)
+        if not decision.allowed:
+            self.attribute_decisions.append(decision)
+            return None
+
+        # Drop attributes with uri values that use a disallowed protocol
+        # Sanitize attributes with uri values
+        if namespaced_name in self.attr_val_is_uri:
+            new_value = self.sanitize_uri_value(val, self.allowed_protocols)
+            if new_value is None:
+                self.record_decision(
+                    tag,
+                    name,
+                    False,
+                    "uri-protocol",
+                    f"{name!r} value uses a disallowed protocol",
+                )
+                return None
+            val = new_value
+
+        # Drop values in svg attrs with non-local IRIs
+        if namespaced_name in self.svg_attr_val_allows_ref:
+            new_val = re.sub(r"url\s*\(\s*[^#\s][^)]+?\)", " ", unescape(val))
+            new_val = new_val.strip()
+            if not new_val:
+                self.record_decision(
+                    tag,
+                    name,
+                    False,
+                    "svg-reference",
+                    f"{name!r} value has no local IRI reference",
+                )
+                return None
+
+            else:
+                # Replace the val with the unescaped version because it's a iri
+                val = new_val
+
+        # Drop href and xlink:href attr for svg elements with non-local IRIs
+        if (None, tag) in self.svg_allow_local_href:
+            if namespaced_name in [
+                (None, "href"),
+                (html5lib_shim.namespaces["xlink"], "href"),
+            ]:
+                if re.search(r"^\s*[^#\s]", val):
+                    self.record_decision(
+                        tag,
+                        name,
+                        False,
+                        "svg-local-href",
+                        f"{name!r} on <{tag}> must reference a local IRI",
+                    )
+                    return None
+
+        # If it's a style attribute, sanitize it
+        if namespaced_name == (None, "style"):
+            if self.css_sanitizer:
+                val = self.css_sanitizer.sanitize_css(val)
+            else:
+                # FIXME(willkg): if style is allowed, but no
+                # css_sanitizer was set up, then this is probably a
+                # mistake and we should raise an error here
+                #
+                # For now, we're going to set the value to "" because
+                # there was no sanitizer set
+                val = ""
+
+        self.attribute_decisions.append(decision)
+        return val
 
     def sanitize_stream(self, token_iterator):
         for token in token_iterator:
@@ -542,59 +841,21 @@ class BleachSanitizerFilter(html5lib_shim.SanitizerFilter):
             # we're keeping.
             attrs = {}
             for namespaced_name, val in token["data"].items():
-                namespace, name = namespaced_name
-
-                # Drop attributes that are not explicitly allowed
-                #
                 # NOTE(willkg): We pass in the attribute name--not a namespaced
-                # name.
-                if not self.attr_filter(token["name"], name, val):
+                # name--to the allow-rules.
+                name = namespaced_name[1]
+
+                # Drop attributes that are not explicitly allowed, or that are
+                # allowed but fail a URI/SVG/CSS check. The decision records
+                # which rule actually decided the outcome.
+                new_val = self.resolve_attribute(
+                    token["name"], name, val, namespaced_name
+                )
+                if new_val is None:
                     continue
 
-                # Drop attributes with uri values that use a disallowed protocol
-                # Sanitize attributes with uri values
-                if namespaced_name in self.attr_val_is_uri:
-                    new_value = self.sanitize_uri_value(val, self.allowed_protocols)
-                    if new_value is None:
-                        continue
-                    val = new_value
-
-                # Drop values in svg attrs with non-local IRIs
-                if namespaced_name in self.svg_attr_val_allows_ref:
-                    new_val = re.sub(r"url\s*\(\s*[^#\s][^)]+?\)", " ", unescape(val))
-                    new_val = new_val.strip()
-                    if not new_val:
-                        continue
-
-                    else:
-                        # Replace the val with the unescaped version because
-                        # it's a iri
-                        val = new_val
-
-                # Drop href and xlink:href attr for svg elements with non-local IRIs
-                if (None, token["name"]) in self.svg_allow_local_href:
-                    if namespaced_name in [
-                        (None, "href"),
-                        (html5lib_shim.namespaces["xlink"], "href"),
-                    ]:
-                        if re.search(r"^\s*[^#\s]", val):
-                            continue
-
-                # If it's a style attribute, sanitize it
-                if namespaced_name == (None, "style"):
-                    if self.css_sanitizer:
-                        val = self.css_sanitizer.sanitize_css(val)
-                    else:
-                        # FIXME(willkg): if style is allowed, but no
-                        # css_sanitizer was set up, then this is probably a
-                        # mistake and we should raise an error here
-                        #
-                        # For now, we're going to set the value to "" because
-                        # there was no sanitizer set
-                        val = ""
-
                 # At this point, we want to keep the attribute, so add it in
-                attrs[namespaced_name] = val
+                attrs[namespaced_name] = new_val
 
             token["data"] = attrs
 

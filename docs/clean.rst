@@ -358,6 +358,66 @@ should create a :py:class:`bleach.sanitizer.Cleaner` instance.
 .. versionadded:: 2.0
 
 
+Explaining attribute decisions (``clean_with_report``)
+--------------------------------------------------------
+
+``Cleaner.clean_with_report`` returns the same cleaned text as
+``Cleaner.clean``, plus a record of which rule actually kept or dropped each
+attribute.
+
+.. doctest::
+
+   >>> from bleach.sanitizer import Cleaner
+
+   >>> cleaner = Cleaner(
+   ...     tags={'a'},
+   ...     attributes={'a': ['href', 'title'], '*': ['class']},
+   ... )
+   >>> report = cleaner.clean_with_report(
+   ...     '<a href="javascript:alert(1)" class="c">hi</a>'
+   ... )
+   >>> report.cleaned
+   '<a class="c">hi</a>'
+   >>> report.cleaned == cleaner.clean(
+   ...     '<a href="javascript:alert(1)" class="c">hi</a>'
+   ... )
+   True
+
+Each decision names the rule that decided the outcome:
+
+.. doctest::
+
+   >>> decision = report.decision_for('a', 'href')
+   >>> decision.rule
+   'uri-protocol'
+   >>> decision.reason
+   "'href' value uses a disallowed protocol"
+
+The allow-rules are evaluated in this order:
+
+1. A callable passed as the whole ``attributes`` value.
+2. A list passed as the whole ``attributes`` value.
+3. A callable stored under a specific tag in a dict.
+4. A list stored under a specific tag in a dict; unlisted attributes fall
+   through to the ``"*"`` rule.
+5. The ``"*"`` callable or list.
+6. If nothing matched, the attribute is dropped.
+
+A callable under a specific tag is terminal: its ``False`` is never overridden
+by the ``"*"`` rule. URI protocol, SVG reference and CSS checks run after the
+allow-rules; when they drop a rule-approved attribute, the reported rule is
+``uri-protocol``, ``svg-reference`` or ``svg-local-href``. Decisions are
+reported separately and are never injected into the cleaned HTML.
+
+.. autoclass:: bleach.sanitizer.CleanReport
+   :members:
+
+.. autoclass:: bleach.sanitizer.AttributeDecision
+
+.. autoclass:: bleach.sanitizer.AttributePolicy
+   :members:
+
+
 html5lib Filters (``filters``)
 ------------------------------
 
