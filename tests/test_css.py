@@ -5,7 +5,13 @@ import pytest
 tinycss2 = pytest.importorskip("tinycss2")
 
 from bleach import clean  # noqa
-from bleach.css_sanitizer import CSSSanitizer  # noqa
+from bleach.css_sanitizer import (  # noqa
+    CSSSanitizer,
+    STYLE_COMMENT,
+    STYLE_DROPPED,
+    STYLE_KEPT_CSS,
+    STYLE_KEPT_SVG,
+)
 
 
 clean = partial(clean, tags={"p"}, attributes=["style"])
@@ -254,3 +260,160 @@ def test_css_parsing_with_entities(data, styles, expected):
         )
         == expected
     )
+
+
+def test_style_summary_empty():
+    css_sanitizer = CSSSanitizer()
+    assert css_sanitizer.style_summary("") == []
+    assert css_sanitizer.style_summary("   ") == []
+
+
+def test_style_summary_distinguishes_css_and_svg_whitelists():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["color"],
+        allowed_svg_properties=["fill"],
+    )
+    assert css_sanitizer.style_summary("color: red; fill: black;") == [
+        ("color", STYLE_KEPT_CSS),
+        ("fill", STYLE_KEPT_SVG),
+    ]
+
+
+def test_style_summary_marks_non_whitelisted_declarations_as_dropped():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["color"],
+        allowed_svg_properties=["fill"],
+    )
+    assert css_sanitizer.style_summary(
+        "color: red; margin: 0; fill: black; stroke: green;"
+    ) == [
+        ("color", STYLE_KEPT_CSS),
+        ("margin", STYLE_DROPPED),
+        ("fill", STYLE_KEPT_SVG),
+        ("stroke", STYLE_DROPPED),
+    ]
+
+
+def test_style_summary_records_comments_as_separators():
+    css_sanitizer = CSSSanitizer(allowed_css_properties=["color"])
+    style = "color: red; /* keep me */ margin: 0;"
+    assert css_sanitizer.style_summary(style) == [
+        ("color", STYLE_KEPT_CSS),
+        (None, STYLE_COMMENT),
+        ("margin", STYLE_DROPPED),
+    ]
+
+
+def test_style_summary_ignores_whitespace():
+    css_sanitizer = CSSSanitizer(allowed_css_properties=["color"])
+    assert css_sanitizer.style_summary("   color: red;   ") == [
+        ("color", STYLE_KEPT_CSS),
+    ]
+    assert css_sanitizer.style_summary("; ; ;") == []
+
+
+def test_style_summary_marks_at_rules_and_parse_errors_as_dropped():
+    css_sanitizer = CSSSanitizer(allowed_css_properties=["color"])
+    # An at-rule and a parse error cannot be recognized as declarations.
+    assert css_sanitizer.style_summary(
+        "@media screen { color: red; } color: red; bogus { x }"
+    ) == [
+        (None, STYLE_DROPPED),
+        ("color", STYLE_KEPT_CSS),
+        (None, STYLE_DROPPED),
+    ]
+
+
+def test_style_summary_keeps_source_order_with_duplicate_properties():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["color", "float"],
+        allowed_svg_properties=["fill"],
+    )
+    style = "color: red; margin: 0; color: blue; fill: black; float: left;"
+    assert css_sanitizer.style_summary(style) == [
+        ("color", STYLE_KEPT_CSS),
+        ("margin", STYLE_DROPPED),
+        ("color", STYLE_KEPT_CSS),
+        ("fill", STYLE_KEPT_SVG),
+        ("float", STYLE_KEPT_CSS),
+    ]
+
+
+def test_style_summary_only_contains_property_names_and_decisions():
+    css_sanitizer = CSSSanitizer(allowed_css_properties=["color"])
+    for name, decision in css_sanitizer.style_summary(
+        "color: red; /* note */ margin: 0;"
+    ):
+        assert decision in (
+            STYLE_KEPT_CSS,
+            STYLE_KEPT_SVG,
+            STYLE_COMMENT,
+            STYLE_DROPPED,
+        )
+        assert name is None or isinstance(name, str)
+        # Values must never leak into the summary.
+        assert name != "red"
+
+
+def test_style_summary_kept_entries_match_sanitize_css_order():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["color", "float"],
+        allowed_svg_properties=["fill"],
+    )
+    style = (
+        "margin: 0; color: red; /* gap */ fill: black; "
+        "padding: 1em; float: left; color: blue;"
+    )
+
+    sanitized = css_sanitizer.sanitize_css(style)
+    sanitized_names = [
+        token.lower_name
+        for token in tinycss2.parse_declaration_list(sanitized)
+        if token.type == "declaration"
+    ]
+    kept_names = [
+        name
+        for name, decision in css_sanitizer.style_summary(style)
+        if decision in (STYLE_KEPT_CSS, STYLE_KEPT_SVG)
+    ]
+
+    # Kept declarations, including the repeated "color", appear in exactly the
+    # same order as the declarations retained by sanitize_css.
+    assert kept_names == ["color", "fill", "float", "color"]
+    assert kept_names == sanitized_names
+
+
+def test_style_summary_decisions_agree_with_sanitize_css():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["color"],
+        allowed_svg_properties=["fill"],
+    )
+    style = "color: red; margin: 0; /* c */ fill: black;"
+    summary = css_sanitizer.style_summary(style)
+    sanitized = css_sanitizer.sanitize_css(style)
+
+    kept = [
+        name
+        for name, decision in summary
+        if decision in (STYLE_KEPT_CSS, STYLE_KEPT_SVG)
+    ]
+    dropped = [name for name, decision in summary if decision == STYLE_DROPPED]
+
+    assert kept == ["color", "fill"]
+    assert dropped == ["margin"]
+    for name in kept:
+        assert name in sanitized
+    for name in dropped:
+        assert name not in sanitized
+
+
+def test_style_summary_respects_custom_whitelists():
+    css_sanitizer = CSSSanitizer(
+        allowed_css_properties=["margin"],
+        allowed_svg_properties=[],
+    )
+    assert css_sanitizer.style_summary("margin: 0; color: red; fill: black;") == [
+        ("margin", STYLE_KEPT_CSS),
+        ("color", STYLE_DROPPED),
+        ("fill", STYLE_DROPPED),
+    ]

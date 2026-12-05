@@ -1,6 +1,20 @@
 Bleach changes
 ==============
 
+Version 6.5.0 (unreleased)
+--------------------------
+
+**Features**
+
+* Add ``CSSSanitizer.style_summary()`` which returns an auditable summary of
+  a style attribute value as a source-ordered list of ``(property_name,
+  decision)`` tuples. Decisions distinguish declarations kept via the CSS
+  whitelist (``kept-css``), declarations kept via the SVG whitelist
+  (``kept-svg``), comment separators (``comment``), and unrecognized or
+  non-whitelisted declarations that are dropped (``dropped``). Only property
+  names and decisions are reported; the kept entries stay in the same order
+  as ``sanitize_css`` output.
+
 Version 6.4.0 (June 5th, 2026)
 ------------------------------
 

@@ -337,6 +337,40 @@ Defaults are stored in ``bleach.css_sanitizer.ALLOWED_CSS_PROPERTIES`` and
    CSS parse errors, you should implement your own
    :py:class:`bleach.css_sanitizer.CSSSanitizer`.
 
+Auditing style decisions
+------------------------
+
+:meth:`bleach.css_sanitizer.CSSSanitizer.sanitize_css` only returns the
+cleaned style text. When content moderation has to explain why each style
+declaration was kept or removed, use
+:meth:`bleach.css_sanitizer.CSSSanitizer.style_summary` instead. It returns a
+list of ``(name, decision)`` tuples in source order--only the property name
+and its decision are reported, never the value:
+
+.. doctest::
+
+   >>> from bleach.css_sanitizer import CSSSanitizer
+   >>> css_sanitizer = CSSSanitizer(
+   ...     allowed_css_properties=["color"],
+   ...     allowed_svg_properties=["fill"],
+   ... )
+   >>> css_sanitizer.style_summary(
+   ...     "color: red; /* note */ margin: 0; fill: black;"
+   ... )
+   [('color', 'kept-css'), (None, 'comment'), ('margin', 'dropped'), ('fill', 'kept-svg')]
+
+The possible decisions are:
+
+* ``kept-css`` -- the property is in ``allowed_css_properties``
+* ``kept-svg`` -- the property is in ``allowed_svg_properties``
+* ``comment`` -- a CSS comment separating declarations; the name is ``None``
+* ``dropped`` -- a non-whitelisted declaration, or an unrecognized at-rule
+  or parse error (the name is ``None`` when no property name could be
+  determined)
+
+Whitespace is omitted and the kept entries appear in the same order as the
+declarations retained by ``sanitize_css``.
+
 .. autodata:: bleach.css_sanitizer.ALLOWED_CSS_PROPERTIES
 
 .. autodata:: bleach.css_sanitizer.ALLOWED_SVG_PROPERTIES
